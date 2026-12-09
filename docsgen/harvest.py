@@ -117,6 +117,8 @@ TEMPLATE = os.path.normpath(os.path.join(HERE, DEFAULT_TEMPLATE))
 OUTPUT = os.path.join(HERE, DEFAULT_OUTPUT, OUTPUT_FILENAME)
 SRC_ROOT = os.path.normpath(os.path.join(HERE, DEFAULT_SOURCE))
 TITLE = "Scribbolyth Developer Notes"
+HELP_TITLE = "DocsGen Cheatsheet"
+DEFAULT_HELP_OUTPUT = "."
 
 # Create/emit the source-code subtree nodes in alphabetical order (by title,
 # case-insensitive) instead of source order.  Custom nodes (//[...] and
@@ -1683,6 +1685,54 @@ def annotate_callers(file_actions, rel_langs):
 
 
 # ----------------------------------------------------------------------
+# Per-language help documents
+# ----------------------------------------------------------------------
+
+def _help_slug(lang):
+    """File stem of a language config, e.g. langs/cpp.json -> 'cpp'."""
+    return os.path.splitext(os.path.basename(lang.source))[0]
+
+
+def build_help_files(languages, template_html, out_dir):
+    """Write one help_<lang>.html per language config.
+
+    Each file is a full copy of `template_html` with its <title>, `fileName`
+    and `let treeData` replaced by a cheatsheet generated from that language's
+    delimiters and markers.  Returns [(path, lang_name, node_count), ...].
+    """
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import helpgen
+
+    os.makedirs(out_dir, exist_ok=True)
+    written = []
+    for lang in languages:
+        nodes = helpgen.build_help_tree(lang)
+        slug = _help_slug(lang)
+        out_path = os.path.join(out_dir, "help_%s.html" % slug)
+        payload = json.dumps(nodes, indent=2)
+        title = "%s - %s" % (HELP_TITLE, lang.name)
+        html = re.sub(r"<title>.*?</title>",
+                      lambda m: "<title>%s</title>" % title,
+                      template_html, count=1)
+        html = re.sub(r"let\s+treeData\s*=\s*\[[\s\S]*?\];",
+                      lambda m: "let treeData = " + payload + ";",
+                      html, count=1)
+        html = re.sub(r'let\s+fileName\s*=\s*"[^"]*";',
+                      'let fileName = "help_%s";' % slug, html, count=1)
+        previous = None
+        if os.path.isfile(out_path):
+            with open(out_path, "r", encoding="utf-8",
+                      errors="replace") as f:
+                previous = f.read()
+        html = preserve_user_state(html, previous)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(html)
+        written.append((out_path, lang.name, count_nodes(nodes)))
+    return written
+
+
+# ----------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------
 
@@ -1724,6 +1774,8 @@ def main():
                         default=None, help="order nodes alphabetically (default)")
     parser.add_argument("--no-sort", dest="alphabetical", action="store_false",
                         help="keep nodes in source order")
+    parser.add_argument("--no-help", action="store_true",
+                        help="skip generating the per-language help_<lang>.html files")
     args = parser.parse_args()
     if args.alphabetical is not None:
         ALPHABETICAL = args.alphabetical
@@ -1734,6 +1786,8 @@ def main():
         resolve_path(HERE, settings.get("output", DEFAULT_OUTPUT)),
         settings.get("output_file", OUTPUT_FILENAME))
     TEMPLATE = resolve_path(HERE, settings.get("template", DEFAULT_TEMPLATE))
+    HELP_OUTPUT = resolve_path(
+        HERE, settings.get("help_output", DEFAULT_HELP_OUTPUT))
 
     if not os.path.isfile(TEMPLATE):
         print("! Error: template not found: %s" % TEMPLATE, file=sys.stderr)
@@ -1828,8 +1882,9 @@ def main():
             previous = f.read()
 
     with open(TEMPLATE, "r", encoding="utf-8") as f:
-        html = f.read()
+        template_html = f.read()
 
+    html = template_html
     html = re.sub(r"<title>.*?</title>", lambda m: "<title>%s</title>" % TITLE,
                   html, count=1)
     html = re.sub(r"let\s+treeData\s*=\s*\[[\s\S]*?\];",
@@ -1849,6 +1904,13 @@ def main():
         print("  structure:  %s <- %s" % (structure_note, structure_walk))
     print("  files:      %d" % len(src_files))
     print("  doc nodes:  %d" % count_nodes(nodes))
+
+    if not args.no_help:
+        for path, name, total in build_help_files(
+                languages, template_html, HELP_OUTPUT):
+            print("Generated: %s" % path)
+            print("  language:   %s" % name)
+            print("  doc nodes:  %d" % total)
     return 0
 
 
