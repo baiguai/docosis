@@ -220,7 +220,8 @@ class Language:
                           if anchor.get("enabled") and anchor.get("regex") else None)
 
         self.config_re = re.compile(
-            "^" + re.escape(self.config_prefix) + r"\s*([A-Za-z0-9_]+)\s*=\s*(.*)$")
+            "^" + re.escape(self.config_prefix)
+            + r"\s*([A-Za-z0-9_]+)(?:\s*=\s*(.*))?$")
 
 
 def load_languages(lang_dir):
@@ -962,7 +963,8 @@ def classify(items, lang):
             m = lang.config_re.match(text)
             if m:
                 actions.append({"kind": "config", "key": m.group(1),
-                                "value": m.group(2).strip(), "line": line})
+                                "value": (m.group(2) or "").strip(),
+                                "line": line})
                 continue
             close = lm.get("close")
             if close and text == close:
@@ -1259,9 +1261,8 @@ def build_tree(file_actions, coderoot, anchor_rel=None, anchor_line=None,
                     continue
                 apply_custom(a, file_parts)
 
-    # Phase 1: custom nodes defined before 'int main' (in the anchor file)
-    # lead the tree.  Custom nodes from other files are treated as leading
-    # too, so the coderoot section stays anchored to main.cpp's flow.
+    # Phase 1: custom nodes defined before the anchor (`int main`) in the
+    # anchor file lead the tree.
     for rel, actions in file_actions:
         file_parts = tuple(rel.split("/"))
         led_anchor = rel == anchor_rel and anchor_line is not None
@@ -1271,7 +1272,7 @@ def build_tree(file_actions, coderoot, anchor_rel=None, anchor_line=None,
                 continue
             if led_coderoot and a.get("line", 1) < coderoot_line:
                 continue
-            if led_anchor and a.get("line", 1) >= anchor_line:
+            if not led_anchor or a.get("line", 1) >= anchor_line:
                 continue
             apply_custom(a, file_parts)
 
@@ -1343,7 +1344,7 @@ def build_tree(file_actions, coderoot, anchor_rel=None, anchor_line=None,
             if a["kind"] in ("doc", "docseq"):
                 stack.append(node)
 
-    # Phase 3: custom nodes defined after 'int main' trail the tree
+    # Phase 3: custom nodes defined after the anchor trail the anchor file.
     if anchor_rel is not None and anchor_line is not None:
         for rel, actions in file_actions:
             if rel != anchor_rel:
@@ -1354,6 +1355,21 @@ def build_tree(file_actions, coderoot, anchor_rel=None, anchor_line=None,
                 if a.get("line", 1) < anchor_line:
                     continue
                 apply_custom(a, tuple(rel.split("/")))
+
+    # Phase 4: remaining custom nodes (from non-anchor files) in the order
+    # they were encountered in the source.
+    for rel, actions in file_actions:
+        file_parts = tuple(rel.split("/"))
+        led_anchor = rel == anchor_rel and anchor_line is not None
+        led_coderoot = (rel == coderoot_rel and coderoot_line is not None)
+        for a in actions:
+            if a["kind"] not in CUSTOM_KINDS:
+                continue
+            if led_coderoot and a.get("line", 1) < coderoot_line:
+                continue
+            if led_anchor:
+                continue
+            apply_custom(a, file_parts)
 
     if ALPHABETICAL:
         source_root = tree.by_path.get(coderoot_parts)
@@ -1969,6 +1985,8 @@ def main():
     structure_walk = None
     if structure is not None:
         note_path, override = parse_structure_value(structure)
+        if not note_path:
+            note_path = "/Project Structure"
         parts = split_path(note_path)
         if parts:
             structure_note = note_path
