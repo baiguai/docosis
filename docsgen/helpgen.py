@@ -124,7 +124,8 @@ class _Syntax:
         if cap == "ctor":
             return bool(self.lang.ctor_token)
         if cap == "shorthand":
-            return bool(self.lang.shorthands and self.uses_block_doc)
+            return bool(self.lang.shorthands and (
+                self.uses_block_doc or self.lang.line_shorthand_prefix))
         if cap == "anchor":
             return self.lang.anchor_re is not None
         return False
@@ -464,24 +465,43 @@ def build_help_tree(lang):
     if s.has("shorthand"):
         for letter, token in sorted(lang.shorthands.items()):
             decl = snip["ctor_decl"] if token == lang.ctor_token else snip["method_decl"]
-            title = s.bo + s.bm["doc"] + letter
             kind = "constructor" if token == lang.ctor_token else "method"
             approach = ("comment text is output normally, then the following "
                         "definition is described")
-            like = "doc block"
-            ref_children.append(_node(
-                s, "repr/shorthand-" + letter, title,
-                "Shorthand: %s doc block\n\n" % kind
-                + _indent(_shorthand_example(
+            if s.uses_block_doc:
+                title = s.bo + s.bm["doc"] + letter
+                example = _shorthand_example(
                     s, letter,
                     snip["method_title"] if kind == "method" else snip["ctor_title"],
                     ["Pads a string."] if kind == "method" else [],
-                    decl)) + "\n\n"
-                "Same as a " + s.doc_open + " " + like + " whose text ends "
-                "with a blank line and a `" + token + "` marker: the "
-                + approach + ". The shorthand letter must be followed by "
-                "whitespace, a newline, or the end of the comment, so a title "
-                "that merely starts with '" + letter + "' is left alone."))
+                    decl)
+                ref_children.append(_node(
+                    s, "repr/shorthand-" + letter, title,
+                    "Shorthand: %s doc block\n\n" % kind
+                    + _indent(example) + "\n\n"
+                    "Same as a " + s.doc_open + " doc block whose text ends "
+                    "with a blank line and a `" + token + "` marker: the "
+                    + approach + ". The shorthand letter must be followed by "
+                    "whitespace, a newline, or the end of the comment, so a title "
+                    "that merely starts with '" + letter + "' is left alone."))
+            elif lang.line_shorthand_prefix:
+                prefix = s.lc + lang.line_shorthand_prefix
+                title = prefix + letter
+                sample_title = (snip["method_title"] if kind == "method"
+                                else snip["ctor_title"])
+                example = (title + " " + sample_title + "\n"
+                           + decl + "\n"
+                           + (s.line_close or ""))
+                ref_children.append(_node(
+                    s, "repr/shorthand-" + letter, title,
+                    "Shorthand: %s doc block\n\n" % kind
+                    + _indent(example) + "\n\n"
+                    "Same as a " + s.doc_open + " doc block carrying a `"
+                    + token + "` marker: the title is taken from this line, "
+                    "the following definition is described, and the region "
+                    "stays open until " + (s.line_close or "the close marker")
+                    + ". The shorthand letter must be followed by whitespace, "
+                    "a newline, or end of line."))
 
     reference = _node(
         s, "Comment Reference", "Comment Reference", "",

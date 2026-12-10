@@ -179,6 +179,12 @@ class Language:
         # begins `/*!m ...` is treated as the remaining text followed by a
         # blank line and the mapped marker.
         self.shorthands = dict(call.get("shorthands", {}))
+        # Line-comment shorthand prefix, e.g. "@" makes `#@m title` behave like
+        # a doc region that auto-describes the following definition.  Defaults
+        # to the config prefix's first character when available.
+        self.line_shorthand_prefix = call.get(
+            "line_shorthand_prefix",
+            self.config_prefix[0] if self.config_prefix else "")
         self.method_mark_re = re.compile(
             call.get("method_regex",
                      r"^[ \t]*%s[ \t]*$" % re.escape(self.method_token)), re.M)
@@ -295,9 +301,9 @@ def param_parens(sig, lang):
 
 
 def extract_signature_python(src, pos, lang):
-    """Scan src[pos:] for the first 'def'/'class' line, skipping blank and
-    comment lines, and return (signature, True) up to the trailing ':'.
-    Used when callable.parser == 'python'."""
+    """Scan src[pos:] for the first 'def'/'class' line, skipping blank,
+    comment and decorator lines, and return (signature, True) up to the
+    trailing ':'.  Used when callable.parser == 'python'."""
     n = len(src)
     i = pos
     while i < n:
@@ -305,7 +311,7 @@ def extract_signature_python(src, pos, lang):
         if line_end == -1:
             line_end = n
         stripped = src[i:line_end].strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped or stripped.startswith("#") or stripped.startswith("@"):
             i = line_end + 1
             continue
         if not re.match(r"(async\s+def|def|class)\b", stripped):
@@ -431,6 +437,7 @@ def describe_signature_python(sig, lang):
     returns = ""
     if "->" in tail:
         returns = tail.split("->", 1)[1].strip()
+        tail = ""
     return name, returns, params, tail
 
 
@@ -764,7 +771,8 @@ def scan_file(path, lang):
             if end == -1:
                 end = n
             body = src[i + len(lc):end]
-            if raw_open and body.strip() == raw_open:
+            stripped = body.strip()
+            if raw_open and stripped == raw_open:
                 # Capture raw source until a raw-close line (both markers
                 # sit on their own lines); the captured text lands in the
                 # current documentation node as a code snippet.
@@ -787,6 +795,61 @@ def scan_file(path, lang):
                     items.append(("code", "\n".join(seg), line, None))
                     i = n
                 continue
+            # Line shorthand: e.g. `#@m title` -> doc region whose body is the
+            # title plus the mapped callable marker (like /*!m for blocks).
+            # Following #| lines are absorbed as the body (until #~ / non-#|),
+            # giving Python the same <start>...body...#~ shape as block regions.
+            prefix = lang.line_shorthand_prefix
+            if prefix and lang.shorthands and stripped.startswith(prefix):
+                shorthand_hit = False
+                for letter, token in lang.shorthands.items():
+                    if not stripped.startswith(prefix + letter):
+                        continue
+                    after = stripped[len(prefix) + len(letter):]
+                    if after and not after[0].isspace():
+                        continue
+                    title = after.strip()
+                    body_parts = [title] if title else []
+                    j = end + 1
+                    line_end2 = end
+                    while j < n:
+                        lf = src.find("\n", j)
+                        if lf == -1:
+                            lf = n
+                        if not src.startswith(lc, j):
+                            break
+                        nxt = src[j + len(lc):lf].strip()
+                        close_m = lm.get("close")
+                        am = lm.get("append")
+                        if close_m and nxt == close_m:
+                            break
+                        if am and nxt.startswith(am):
+                            body_parts.append(nxt[len(am):])
+                            line += 1
+                            line_end2 = lf
+                            j = n if lf == n else lf + 1
+                            continue
+                        break
+                    body = "\n".join(body_parts)
+                    body = (body + "\n\n" + token) if body else token
+                    new_body, meta = callable_description(src, line_end2, body, lang)
+                    items.append(("line_doc", new_body, line, meta))
+                    shorthand_hit = True
+                    i = line_end2
+                    break
+                if shorthand_hit:
+                    continue
+
+            # A line comment that is itself a method/ctor marker (e.g. Python's
+            # `#@_method`) describes the definition that follows it.
+            if (lang.method_mark_re.search(stripped)
+                    or lang.ctor_mark_re.search(stripped)):
+                new_body, meta = callable_description(
+                    src, end, stripped, lang)
+                if meta is not None:
+                    items.append(("callable", new_body, line, meta))
+                    i = end
+                    continue
             items.append(("line", body, line, None))
             i = end
             continue
@@ -848,15 +911,51 @@ def classify(items, lang):
         sub    {body}         sub-note of the innermost open region
         code   {body}         raw source snippet
         append {body}         appended to the current documentation node
+        callable {body}       standalone method/ctor marker describing the
+                                        definition that follows it
     Doc/sub/code/append nesting is resolved by the builder using a region
     stack.
     """
     actions = []
     lm = lang.line_markers
     bm = lang.block_markers
+    pending_folder = None
     for kind, body, line, meta in items:
+        # A folder/topic line comment (e.g. #[/Intro]) may be followed by
+        # append-marker line comments (#| ...) which become its body, until a
+        # close marker (#~) ends the topic.  This gives Python a line-comment
+        # equivalent of C++ block manual nodes: <start> ... #| body ... #~.
+        if pending_folder is not None:
+            attached = False
+            if kind == "line":
+                text = body.strip()
+                close = lm.get("close")
+                if close and text == close:
+                    pending_folder = None
+                    continue
+                am = lm.get("append")
+                if am and text.startswith(am):
+                    rest = text[len(am):]
+                    prev = pending_folder.get("body", "")
+                    pending_folder["body"] = (prev + "\n" + rest) if prev else rest
+                    attached = True
+            if attached:
+                continue
+            pending_folder = None
         if kind == "code":
             actions.append({"kind": "code", "body": body, "line": line})
+            continue
+        if kind == "callable":
+            action = {"kind": "callable", "body": body, "line": line}
+            if meta is not None:
+                action["callable"] = meta
+            actions.append(action)
+            continue
+        if kind == "line_doc":
+            action = {"kind": "doc", "body": body, "line": line}
+            if meta is not None:
+                action["callable"] = meta
+            actions.append(action)
             continue
         if kind == "line":
             text = body.strip()
@@ -874,9 +973,11 @@ def classify(items, lang):
                 rest = body[len(folder):]
                 end = rest.find("]")
                 if end != -1:
-                    actions.append({"kind": "folder",
-                                    "path": rest[:end].strip(),
-                                    "line": line})
+                    act = {"kind": "folder",
+                           "path": rest[:end].strip(),
+                           "line": line}
+                    actions.append(act)
+                    pending_folder = act
                 continue
             if _emit_marked(actions, "doc", lm.get("doc"), text, line):
                 continue
@@ -1139,7 +1240,8 @@ def build_tree(file_actions, coderoot, anchor_rel=None, anchor_line=None,
         elif a["kind"] == "structure":
             node["content"] = a["body"]
         elif a["kind"] == "folder":
-            pass
+            if a.get("body"):
+                node["content"] = doc_text(a["body"])
 
     # Phase 0: custom nodes in the coderoot file written before the
     # coderoot config comment lead everything, so they sit in front of the
@@ -1191,6 +1293,28 @@ def build_tree(file_actions, coderoot, anchor_rel=None, anchor_line=None,
                 current = stack[-1] if stack else last
                 if current is not None:
                     current["content"] = (current["content"] + "\n\n" if current["content"] else "") + body
+                continue
+            if a["kind"] == "callable":
+                # Standalone marker comment (e.g. Python's `#@_method`): build
+                # a doc node for the following definition and leave it open so
+                # adjacent append/code comments attach to it.
+                if not made_source_node:
+                    tree.ensure(coderoot_parts)
+                    made_source_node = True
+                ev += 1
+                parent = (stack[-1] if stack
+                          else tree.ensure(coderoot_parts + file_parts))
+                content = doc_text(a["body"])
+                info = a.get("callable") or {}
+                title = info.get("name") or first_line(content) or "(untitled)"
+                node = {"id": tree._node_id(rel + "#n" + str(ev)),
+                        "title": title,
+                        "content": content,
+                        "children": [],
+                        "expanded": False}
+                parent["children"].append(node)
+                last = node
+                stack.append(node)
                 continue
             if a["kind"] not in ("doc", "docseq", "docclose", "sub"):
                 continue

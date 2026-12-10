@@ -1102,6 +1102,20 @@
         "content": "Describe the following definition\n\n    #! pad_right\n    #@_method\n    def pad_right(s: str, width: int) -> str:\n        ...\n\nReplaces the marker with the signature, name, return type and parameters of the def/class immediately following the comment. Left untouched when no definition follows.",
         "children": [],
         "expanded": false
+      },
+      {
+        "id": "a26dc278",
+        "title": "#@c",
+        "content": "Shorthand: constructor doc block\n\n    #@c Widget\n    class Widget:\n        ...\n    #~\n\nSame as a #! doc block carrying a `@_ctor` marker: the title is taken from this line, the following definition is described, and the region stays open until #~. The shorthand letter must be followed by whitespace, a newline, or end of line.",
+        "children": [],
+        "expanded": false
+      },
+      {
+        "id": "2e3fc7ad",
+        "title": "#@m",
+        "content": "Shorthand: method doc block\n\n    #@m pad_right\n    def pad_right(s: str, width: int) -> str:\n        ...\n    #~\n\nSame as a #! doc block carrying a `@_method` marker: the title is taken from this line, the following definition is described, and the region stays open until #~. The shorthand letter must be followed by whitespace, a newline, or end of line.",
+        "children": [],
+        "expanded": false
       }
     ],
     "expanded": false
