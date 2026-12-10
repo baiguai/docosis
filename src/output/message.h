@@ -6,12 +6,8 @@
 */
 //!
 
-/*!
+/*!m
     Print Message
-
-    !_method
-
-    ----
 
     Prints out a simple message.
 
